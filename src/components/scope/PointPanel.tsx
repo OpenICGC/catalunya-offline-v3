@@ -37,6 +37,15 @@ import useEditingPosition from '../../hooks/singleton/useEditingPosition';
 import {Position} from 'geojson';
 import useViewport from '../../hooks/singleton/useViewport';
 import TextInput from './inputs/TextInput';
+import {
+  formatCoordinate,
+  formatHeight,
+  isValidHeight,
+  isValidLatitude,
+  isValidLongitude,
+  isValidPointCoordinates,
+  parseCoordinateInput
+} from '../../utils/pointCoordinates';
 
 //STYLES
 const sectionWrapperSx = {
@@ -132,6 +141,15 @@ const PointPanel: FC<PointPanelProps> = ({
   const {images, create, remove, save, discard} = useImages(point.properties.images, point.id);
   const editingPosition = useEditingPosition();
   const [acceptPoint, setAcceptPoint] = useState(false);
+  const [latInput, setLatInput] = useState<string>(() => formatCoordinate(point.geometry.coordinates[1]));
+  const [lonInput, setLonInput] = useState<string>(() => formatCoordinate(point.geometry.coordinates[0]));
+  const [heightInput, setHeightInput] = useState<string>(() => formatHeight(point.geometry.coordinates[2]));
+
+  const syncCoordinateInputs = useCallback((coordinates: Position) => {
+    setLatInput(formatCoordinate(coordinates[1]));
+    setLonInput(formatCoordinate(coordinates[0]));
+    setHeightInput(formatHeight(coordinates[2]));
+  }, []);
 
   const precisePositionIconSx = useMemo(() => ({
     '&:hover': {
@@ -141,17 +159,26 @@ const PointPanel: FC<PointPanelProps> = ({
   }), [isEditing]);
 
   useEffect(() => {
+    syncCoordinateInputs(point.geometry.coordinates);
+  }, [point.id, syncCoordinateInputs]);
+
+  useEffect(() => {
     if (isEditing) {
       setUneditedPoint(point);
+      syncCoordinateInputs(point.geometry.coordinates);
     }
   }, [isEditing]);
 
   // VALIDATORS
-  const [lon, lat] = point.geometry.coordinates;
   const isNameValid = point.properties.name.length > 0;
-  const isLongitudeValid = lon >= -180 && lon <= 180;
-  const isLatitudeValid = lat >= -90 && lat <= 90;
-  const isFormValid = isNameValid && isLatitudeValid && isLongitudeValid;
+  const parsedLon = parseCoordinateInput(lonInput);
+  const parsedLat = parseCoordinateInput(latInput);
+  const trimmedHeight = heightInput.trim();
+  const parsedHeight = trimmedHeight === '' ? undefined : parseCoordinateInput(heightInput);
+  const isLongitudeValid = isValidLongitude(parsedLon);
+  const isLatitudeValid = isValidLatitude(parsedLat);
+  const isHeightValid = trimmedHeight === '' || isValidHeight(parsedHeight);
+  const isFormValid = isNameValid && isLatitudeValid && isLongitudeValid && isHeightValid;
 
 
   // HANDLERS
@@ -200,23 +227,56 @@ const PointPanel: FC<PointPanelProps> = ({
     }), [point]);
 
   const handleCoordinatesChange = useCallback((value: string, coordIndex: number) => {
-    const newCoords = [...point.geometry.coordinates];
-    if (value === '' || value === '-') {
-      if (coordIndex === 2) {
-        newCoords.pop();
+    if (coordIndex === 0) {
+      setLonInput(value);
+    } else if (coordIndex === 1) {
+      setLatInput(value);
+    } else if (coordIndex === 2) {
+      setHeightInput(value);
+    }
+
+    const existingLon = point.geometry.coordinates[0];
+    const existingLat = point.geometry.coordinates[1];
+    const existingHeight = point.geometry.coordinates[2];
+
+    const nextLon = coordIndex === 0
+      ? parseCoordinateInput(value)
+      : (isValidLongitude(existingLon) ? existingLon : parseCoordinateInput(lonInput));
+
+    const nextLat = coordIndex === 1
+      ? parseCoordinateInput(value)
+      : (isValidLatitude(existingLat) ? existingLat : parseCoordinateInput(latInput));
+
+    if (!isValidLongitude(nextLon) || !isValidLatitude(nextLat)) {
+      return;
+    }
+
+    let nextCoords: Position;
+    if (coordIndex === 2) {
+      const trimmed = value.trim();
+      if (trimmed === '') {
+        nextCoords = [nextLon, nextLat];
+      } else {
+        const nextHeight = parseCoordinateInput(value);
+        if (!isValidHeight(nextHeight)) {
+          return;
+        }
+        nextCoords = [nextLon, nextLat, nextHeight];
       }
     } else {
-      newCoords[coordIndex] = parseFloat(value);
+      nextCoords = isValidHeight(existingHeight)
+        ? [nextLon, nextLat, existingHeight]
+        : [nextLon, nextLat];
     }
 
     onPointChange({
       ...point,
       geometry: {
         type: 'Point',
-        coordinates: newCoords
+        coordinates: nextCoords
       }
     });
-  }, [point]);
+  }, [point, onPointChange, lonInput, latInput]);
 
   const handleSchemaValueChange = useCallback((value: string, schemaFieldId: string) =>
     onPointChange({
@@ -227,15 +287,23 @@ const PointPanel: FC<PointPanelProps> = ({
       }
     }), [point]);
 
-  const setPosition = useCallback((newPosition?: Position) =>
-    newPosition && onPointChange({
+  const setPosition = useCallback((newPosition?: Position) => {
+    if (!newPosition || !isValidPointCoordinates(newPosition)) {
+      return;
+    }
+    const existingHeight = point.geometry.coordinates[2];
+    const updatedCoordinates: Position = isValidHeight(existingHeight)
+      ? [newPosition[0], newPosition[1], existingHeight]
+      : [newPosition[0], newPosition[1]];
+    syncCoordinateInputs(updatedCoordinates);
+    onPointChange({
       ...point,
       geometry: {
         type: 'Point',
-        coordinates: point.geometry.coordinates.length > 2 ? [...newPosition, point.geometry.coordinates[2]] : newPosition
+        coordinates: updatedCoordinates
       }
-    }),
-  [point]);
+    });
+  }, [point, onPointChange, syncCoordinateInputs]);
 
   const handleAddImage = () => create();
 
@@ -278,7 +346,9 @@ const PointPanel: FC<PointPanelProps> = ({
 
   const startEditingPosition = () => {
     const position = point.geometry.coordinates;
-    setViewport({longitude: position[0], latitude: position[1], zoom: DEFAULT_MAX_ZOOM});
+    if (isValidPointCoordinates(position)) {
+      setViewport({longitude: position[0], latitude: position[1], zoom: DEFAULT_MAX_ZOOM});
+    }
     editingPosition.start({
       initialPosition: position,
       onAccept: () => setAcceptPoint(true),
@@ -323,12 +393,12 @@ const PointPanel: FC<PointPanelProps> = ({
                 variant='outlined'
                 key='latitude'
                 error={!isLatitudeValid}
-                onChange={(e) => handleCoordinatesChange(e.target.value,1)}
-                value={parseFloat(point.geometry.coordinates[1].toFixed(5))}
+                onChange={(e) => handleCoordinatesChange(e.target.value, 1)}
+                value={latInput}
               /> : <CoordsFieldNoEditable
                 key='latitude'
                 inputProps={{ readOnly: true }}
-                defaultValue={parseFloat(point.geometry.coordinates[1].toFixed(5))}
+                value={formatCoordinate(point.geometry.coordinates[1])}
               />
             }
             <Typography sx={coordTitle} variant='caption'>{t('properties.latitude')}</Typography>
@@ -337,11 +407,11 @@ const PointPanel: FC<PointPanelProps> = ({
             { isEditing ?
               <CoordsFieldEditable size='small' label='' variant='outlined' key='longitude'
                 error={!isLongitudeValid}
-                onChange={(e) => handleCoordinatesChange(e.target.value,0)}
-                value={parseFloat(point.geometry.coordinates[0].toFixed(5))}
+                onChange={(e) => handleCoordinatesChange(e.target.value, 0)}
+                value={lonInput}
               /> : <CoordsFieldNoEditable key='longitude'
                 inputProps={{readOnly: true}}
-                defaultValue={parseFloat(point.geometry.coordinates[0].toFixed(5))}
+                value={formatCoordinate(point.geometry.coordinates[0])}
               />
             }
             <Typography sx={coordTitle} variant='caption'>{t('properties.longitude')}</Typography>
@@ -353,18 +423,19 @@ const PointPanel: FC<PointPanelProps> = ({
                 label=''
                 variant='outlined'
                 key='height'
-                onChange={(e) => handleCoordinatesChange(e.target.value,2)}
-                value={point.geometry.coordinates[2]}
+                error={!isHeightValid}
+                onChange={(e) => handleCoordinatesChange(e.target.value, 2)}
+                value={heightInput}
               />
               : <CoordsFieldNoEditable key='height'
                 inputProps={{ readOnly: true }}
-                defaultValue={point.geometry.coordinates[2] ? point.geometry.coordinates[2] : '-'}
+                value={formatHeight(point.geometry.coordinates[2]) || '-'}
               />
             }
             <Typography sx={coordTitle} variant='caption'>{t('properties.height')}</Typography>
           </Stack>
           <Stack alignItems='center' sx={{m: 0, p: 0}}>
-            <IconButton size='small' onClick={startEditingPosition} sx={precisePositionIconSx}>
+            <IconButton size='small' disabled={!isEditing} onClick={startEditingPosition} sx={precisePositionIconSx}>
               <EditLocationAltIcon sx={{color: isEditing? 'grey.600' : 'transparent'}}/>
             </IconButton>
           </Stack>
