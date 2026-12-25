@@ -3,6 +3,7 @@ import {Marker} from 'react-map-gl';
 import MarkerIcon from '@geomatico/geocomponents/Map/MarkerIcon';
 import {HEXColor, ScopePoint} from '../../types/commonTypes';
 import useIsLargeSize from '../../hooks/settings/useIsLargeSize';
+import {isValidPointCoordinates} from '../../utils/pointCoordinates';
 
 const MARKER_SIZE = 32;
 const ACCESSIBLE_MARKER_SIZE = 48;
@@ -26,7 +27,9 @@ const PointMarkers: FC<PointMarkersProps> = ({
   const [isLargeSize] = useIsLargeSize();
 
   const markerSize = isLargeSize ? ACCESSIBLE_MARKER_SIZE : MARKER_SIZE;
-  const visiblePoints = points?.filter(point => point.properties.isVisible);
+  const visiblePoints = points?.filter(point =>
+    point.properties.isVisible && isValidPointCoordinates(point.geometry.coordinates)
+  );
 
   return <>{
     visiblePoints.map(point =>
